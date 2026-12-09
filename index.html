@@ -267,10 +267,10 @@
 
       <!-- Fila principal de botones -->
       <div id="action-buttons-row" class="w-full max-w-[540px] grid grid-cols-1 gap-3 mb-3">
-        <label id="btn-primary-action" for="file-input"
+        <button id="btn-primary-action" type="button"
                 class="w-full py-4 px-5 rounded-2xl bg-[#18181b] hover:bg-black active:scale-[0.99] text-white font-semibold text-[15px] sm:text-base shadow-sm transition flex items-center justify-center text-center cursor-pointer select-none">
           Subir imagen
-        </label>
+        </button>
 
         <button id="btn-secondary-action" type="button"
                 class="hidden w-full py-4 px-5 rounded-2xl bg-[#f3f4f6] hover:bg-gray-200 active:scale-[0.99] text-gray-900 font-semibold text-[15px] sm:text-base transition flex items-center justify-center text-center cursor-pointer">
@@ -860,28 +860,139 @@
         appState.finalDisplayDataUrl = extracted;
         resImg.src = extracted;
         loadingBox.classList.add('hidden');
+        imgBox.classList.remove('hidden');
+        el.statusHint.textContent = '¡Diseño DTF listo! Usa los botones inferiores para editar o descargar.';
+        el.statusHint.className = 'text-center text-[13.5px] font-semibold text-[#16a34a] mb-6';
+      })();
+    }
+
+    function loadImageFileForCrop(file) {
+      if (!file) return;
+      if (file.type && !file.type.startsWith('image/')) {
+        showToast('Selecciona un archivo de imagen válido', 'error');
+        return;
+      }
+
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch (_) {}
+        appState.originalImage = img;
+        cropState.box = { x: 0.2, y: 0.16, w: 0.6, h: 0.68 };
+        openCropModal();
+      };
+      img.onerror = () => {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch (_) {}
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const fallbackImg = new Image();
+          fallbackImg.onload = () => {
+            appState.originalImage = fallbackImg;
+            cropState.box = { x: 0.2, y: 0.16, w: 0.6, h: 0.68 };
+            openCropModal();
+          };
+          fallbackImg.onerror = () => {
+            showToast('No se pudo leer la imagen en este dispositivo', 'error');
+          };
+          fallbackImg.src = ev.target.result;
+        };
+        reader.onerror = () => {
+          showToast('Error al cargar el archivo', 'error');
+        };
+        reader.readAsDataURL(file);
+      };
+      img.src = objectUrl;
+    }
+
+    el.fileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      loadImageFileForCrop(file);
+      e.target.value = '';
+    });
+
+    window.addEventListener('dragover', (e) => {
+      e.preventDefault();
+    });
+
+    window.addEventListener('drop', (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) {
+        e.preventDefault();
+        loadImageFileForCrop(file);
+      }
+    });
+
+    window.addEventListener('paste', (e) => {
+      const items = e.clipboardData?.items || [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            loadImageFileForCrop(file);
+            break;
+          }
+        }
+      }
+    });
+
+    el.btnPrimaryAction.addEventListener('click', (e) => {
+      if (appState.croppedDataUrl) {
+        e.preventDefault();
+        const lastCrop = appState.croppedDataUrl;
+        const userPrompt = el.promptInput.value.trim();
+        const captionText = userPrompt && !userPrompt.startsWith('#') ? userPrompt : 'Sin detalles adicionales';
+        const now = new Date();
+        const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        createHistoryItem(lastCrop, captionText, timeStr);
+        return;
+      }
+      el.fileInput.click();
+    });
+
+    el.btnSecondaryAction.addEventListener('click', () => {
+      el.fileInput.click();
+    });
+
+    function getAspectDimensions(ratioStr, baseSize = 1024) {
+      const [rw, rh] = (ratioStr || '1:1').split(':').map(Number);
+      if (!rw || !rh) return { width: baseSize, height: baseSize };
+      if (rw >= rh) {
+        return { width: baseSize, height: Math.round(baseSize * (rh / rw)) };
+      }
+      return { width: Math.round(baseSize * (rw / rh)), height: baseSize };
+    }
+
+    function blobToDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
     async function extractWithGeminiApi(croppedDataUrl, captionText) {
       const apiKey = (appState.apiKey || '').trim();
       if (!apiKey) return null;
 
-      const models = [
-        'gemini-2.5-flash-image',
-        'gemini-3.1-flash-image-preview'
-      ];
-
-      const base64Data = croppedDataUrl.split(',')[1];
+      const models = ['gemini-2.5-flash-image', 'gemini-3.1-flash-image-preview'];
+      const base64Data = (croppedDataUrl.split(',')[1] || '').trim();
       if (!base64Data) return null;
 
       const userDetails = el.promptInput.value.trim();
-      const cleanDetails = userDetails && !userDetails.startsWith('#') ? userDetails : '';
       const targetBg = appState.selectedBgColor
         ? `a completely flat, solid ${appState.selectedBgColor} background`
-        : `a completely flat, solid single-color background matching the garment or print edge`;
-      const authorNote = appState.autorMode
-        ? 'Keep bold, clean DTF streetwear print lines and high legibility.'
-        : 'Keep faithful original details without extra stylization.';
+        : `a completely flat, solid single-color background matching the fabric color of the garment`;
+      const authorHint = appState.autorMode
+        ? 'Keep bold graphic print clarity and clean edges suitable for DTF printing.'
+        : 'Keep natural graphic print detail.';
 
-      const promptText = `Clean up ONLY the fabric background, wrinkles, creases, and garment texture from this cropped t-shirt print while faithfully preserving the exact original illustration, text, shapes, and colors of the artwork. Do not invent a different drawing; place the faithful graphic print on ${targetBg}. ${authorNote} ${cleanDetails ? 'Additional instructions: ' + cleanDetails : captionText && captionText !== 'Sin detalles adicionales' ? 'Context: ' + captionText : ''}`;
+      const promptText = `Clean up ONLY the fabric background, wrinkles, and garment texture from this cropped t-shirt print while faithfully preserving the exact original illustration style, brushstrokes, colors, shapes, and details of the artwork. ${authorHint} Place the faithful graphic print on ${targetBg}. ${userDetails && !userDetails.startsWith('#') ? 'Additional instructions: ' + userDetails : captionText && captionText !== 'Sin detalles adicionales' ? 'Context: ' + captionText : ''}`;
 
       const payload = {
         contents: [{
@@ -905,13 +1016,16 @@
       };
 
       for (const model of models) {
-        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
         try {
+          const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 25000);
+          const timer = setTimeout(() => controller.abort(), 18000);
           const response = await fetch(apiUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey
+            },
             body: JSON.stringify(payload),
             signal: controller.signal
           });
@@ -1061,6 +1175,20 @@
           ctx.drawImage(tempCanvas, drawX, drawY, drawW, drawH);
 
           setTimeout(() => resolve(canvas.toDataURL('image/png')), 250);
+        };
+        img.src = dataUrl;
+      });
+    }
+
+    function openSaveFallbackModal(dataUrl, filename) {
+      if (!el.saveImageModal || !el.saveModalPreview || !el.saveModalDirectLink) return;
+      el.saveModalPreview.src = dataUrl;
+      el.saveModalDirectLink.href = dataUrl;
+      el.saveModalDirectLink.download = filename || 'resultado.png';
+      el.saveImageModal.classList.remove('hidden');
+    }
+
+    if (el.btnCloseSaveModal && el.saveImageModal) {
       el.btnCloseSaveModal.addEventListener('click', () => {
         el.saveImageModal.classList.add('hidden');
       });
