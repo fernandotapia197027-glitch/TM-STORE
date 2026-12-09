@@ -284,6 +284,32 @@
                 class="hidden w-full py-3 px-4 rounded-xl bg-[#f3f4f6] hover:bg-gray-200 text-gray-900 font-bold text-xs sm:text-[13.5px] transition text-center cursor-pointer">
           Descargar PNG
         </button>
+
+        <div class="w-full p-3 rounded-2xl bg-[#f8fafc] border border-gray-200 flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <label for="gemini-api-key-input" class="text-[11px] sm:text-xs font-bold text-gray-800">
+              API Key de Gemini (para generar/limpiar con IA)
+            </label>
+            <span id="api-key-status" class="text-[11px] font-semibold text-gray-500">Sin clave (modo local)</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <input
+              id="gemini-api-key-input"
+              type="password"
+              placeholder="Pega aquí tu API Key (AIza...)"
+              autocomplete="off"
+              class="flex-1 px-3 py-2 text-xs font-mono bg-white border border-gray-200 rounded-xl focus:outline-none focus:border-blue-500"
+            />
+            <button id="btn-save-api-key" type="button"
+                    class="px-3.5 py-2 rounded-xl bg-[#18181b] hover:bg-black text-white text-xs font-semibold transition shrink-0">
+              Guardar
+            </button>
+            <button id="btn-clear-api-key" type="button" title="Borrar clave"
+                    class="px-2.5 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-semibold transition shrink-0">
+              Borrar
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- Mensaje de estado -->
@@ -366,6 +392,7 @@
       aspectRatio: '1:1',
       selectedBgColor: null,
       autorMode: true,
+      apiKey: '',
       originalImage: null,
       croppedDataUrl: null,
       baseGeneratedDataUrl: null,
@@ -396,6 +423,10 @@
       btnPrimaryAction: document.getElementById('btn-primary-action'),
       btnSecondaryAction: document.getElementById('btn-secondary-action'),
       btnDownloadPill: document.getElementById('btn-download-pill'),
+      geminiApiKeyInput: document.getElementById('gemini-api-key-input'),
+      btnSaveApiKey: document.getElementById('btn-save-api-key'),
+      btnClearApiKey: document.getElementById('btn-clear-api-key'),
+      apiKeyStatus: document.getElementById('api-key-status'),
       statusHint: document.getElementById('status-hint'),
       historyList: document.getElementById('history-list'),
       cropModal: document.getElementById('crop-modal'),
@@ -409,6 +440,45 @@
       saveModalDirectLink: document.getElementById('save-modal-direct-link'),
       btnCloseSaveModal: document.getElementById('btn-close-save-modal')
     };
+
+    const API_KEY_STORAGE_KEY = 'tm_store_dtf_gemini_api_key';
+
+    function syncApiKeyUI() {
+      const saved = (localStorage.getItem(API_KEY_STORAGE_KEY) || '').trim();
+      appState.apiKey = saved;
+      if (el.geminiApiKeyInput && saved) {
+        el.geminiApiKeyInput.value = saved;
+      }
+      if (el.apiKeyStatus) {
+        if (saved) {
+          el.apiKeyStatus.textContent = 'API Key activa';
+          el.apiKeyStatus.className = 'text-[11px] font-semibold text-emerald-600';
+        } else {
+          el.apiKeyStatus.textContent = 'Sin clave (modo local)';
+          el.apiKeyStatus.className = 'text-[11px] font-semibold text-gray-500';
+        }
+      }
+    }
+
+    el.btnSaveApiKey.addEventListener('click', () => {
+      const key = (el.geminiApiKeyInput.value || '').trim();
+      if (!key) {
+        showToast('Pega una API Key válida antes de guardar', 'error');
+        return;
+      }
+      localStorage.setItem(API_KEY_STORAGE_KEY, key);
+      syncApiKeyUI();
+      showToast('API Key guardada en este navegador', 'success');
+    });
+
+    el.btnClearApiKey.addEventListener('click', () => {
+      localStorage.removeItem(API_KEY_STORAGE_KEY);
+      el.geminiApiKeyInput.value = '';
+      syncApiKeyUI();
+      showToast('API Key eliminada');
+    });
+
+    syncApiKeyUI();
 
     let toastTimer = null;
     function showToast(message, type = 'info') {
@@ -775,7 +845,9 @@
         const userDetails = el.promptInput.value.trim();
         const hasCustomTextPrompt = Boolean(userDetails && !userDetails.startsWith('#'));
 
-        if (hasCustomTextPrompt) {
+        if (appState.apiKey) {
+          extracted = await extractWithGeminiApi(croppedUrl, captionText);
+        } else if (hasCustomTextPrompt) {
           extracted = await extractWithFreeAi(croppedUrl, captionText);
         }
         if (!extracted) {
@@ -788,73 +860,73 @@
         appState.finalDisplayDataUrl = extracted;
         resImg.src = extracted;
         loadingBox.classList.add('hidden');
-        imgBox.classList.remove('hidden');
-        el.statusHint.textContent = '¡Diseño DTF listo! Usa los botones inferiores para editar o descargar.';
-        el.statusHint.className = 'text-center text-[13.5px] font-semibold text-[#16a34a] mb-6';
-      })();
-    }
+    async function extractWithGeminiApi(croppedDataUrl, captionText) {
+      const apiKey = (appState.apiKey || '').trim();
+      if (!apiKey) return null;
 
-    el.fileInput.addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const img = new Image();
-        img.onload = () => {
-          appState.originalImage = img;
-          cropState.box = { x: 0.2, y: 0.16, w: 0.6, h: 0.68 };
-          openCropModal();
-        };
-        img.onerror = () => {
-          showToast('No se pudo leer la imagen en este dispositivo', 'error');
-        };
-        img.src = ev.target.result;
+      const models = [
+        'gemini-2.5-flash-image',
+        'gemini-3.1-flash-image-preview'
+      ];
+
+      const base64Data = croppedDataUrl.split(',')[1];
+      if (!base64Data) return null;
+
+      const userDetails = el.promptInput.value.trim();
+      const cleanDetails = userDetails && !userDetails.startsWith('#') ? userDetails : '';
+      const targetBg = appState.selectedBgColor
+        ? `a completely flat, solid ${appState.selectedBgColor} background`
+        : `a completely flat, solid single-color background matching the garment or print edge`;
+      const authorNote = appState.autorMode
+        ? 'Keep bold, clean DTF streetwear print lines and high legibility.'
+        : 'Keep faithful original details without extra stylization.';
+
+      const promptText = `Clean up ONLY the fabric background, wrinkles, creases, and garment texture from this cropped t-shirt print while faithfully preserving the exact original illustration, text, shapes, and colors of the artwork. Do not invent a different drawing; place the faithful graphic print on ${targetBg}. ${authorNote} ${cleanDetails ? 'Additional instructions: ' + cleanDetails : captionText && captionText !== 'Sin detalles adicionales' ? 'Context: ' + captionText : ''}`;
+
+      const payload = {
+        contents: [{
+          role: 'user',
+          parts: [
+            { text: promptText },
+            {
+              inlineData: {
+                mimeType: 'image/png',
+                data: base64Data
+              }
+            }
+          ]
+        }],
+        generationConfig: {
+          responseModalities: ['IMAGE'],
+          imageConfig: {
+            aspectRatio: appState.aspectRatio
+          }
+        }
       };
-      reader.onerror = () => {
-        showToast('Error al cargar el archivo', 'error');
-      };
-      reader.readAsDataURL(file);
-      e.target.value = '';
-    });
 
-    el.btnPrimaryAction.addEventListener('click', (e) => {
-      if (appState.croppedDataUrl) {
-        e.preventDefault();
-        const lastCrop = appState.croppedDataUrl;
-        const userPrompt = el.promptInput.value.trim();
-        const captionText = userPrompt && !userPrompt.startsWith('#') ? userPrompt : 'Sin detalles adicionales';
-        const now = new Date();
-        const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-        createHistoryItem(lastCrop, captionText, timeStr);
+      for (const model of models) {
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 25000);
+          const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+          });
+          clearTimeout(timer);
+          if (!response.ok) continue;
+          const result = await response.json();
+          const part = result?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
+          if (part?.inlineData?.data) {
+            return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
+          }
+        } catch (_) {
+          // Intenta el siguiente modelo o cae al respaldo local
+        }
       }
-    });
-
-    el.btnSecondaryAction.addEventListener('click', () => {
-      el.fileInput.click();
-    });
-
-    el.btnDownloadPill.addEventListener('click', () => {
-      if (appState.finalDisplayDataUrl || appState.croppedDataUrl) {
-        downloadDataUrl(appState.finalDisplayDataUrl || appState.croppedDataUrl, 'resultado.png');
-      }
-    });
-
-    function getAspectDimensions(ratioStr, baseSize = 1024) {
-      const [rw, rh] = (ratioStr || '1:1').split(':').map(Number);
-      if (!rw || !rh) return { width: baseSize, height: baseSize };
-      if (rw >= rh) {
-        return { width: baseSize, height: Math.max(256, Math.round(baseSize * (rh / rw))) };
-      }
-      return { width: Math.max(256, Math.round(baseSize * (rw / rh))), height: baseSize };
-    }
-
-    function blobToDataUrl(blob) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
+      return null;
     }
 
     async function extractWithFreeAi(croppedDataUrl, captionText) {
@@ -936,26 +1008,42 @@
             bgB = parseInt(hex.substring(4, 6), 16);
           }
 
+          // Detecta luminancia promedio de bordes para limpiar pliegues/sombras de tela sin borrar trazos oscuros o claros
+          const bgLuma = 0.299 * avgR + 0.587 * avgG + 0.114 * avgB;
+          const isLightBg = bgLuma > 165;
+
           for (let i = 0; i < pixels.length; i += 4) {
             const r = pixels[i];
             const g = pixels[i + 1];
             const b = pixels[i + 2];
-            const dist = Math.hypot(r - avgR, g - avgG, b - avgB);
+            const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            const colorDist = Math.hypot(r - avgR, g - avgG, b - avgB);
+            const lumaDiff = Math.abs(luma - bgLuma);
 
-            // Limpia el fondo de tela con mayor tolerancia y define mejor la ilustración
-            if (dist < 62) {
-              const t = Math.pow(dist / 62, 1.4);
-              pixels[i] = Math.round(bgR * (1 - t) + r * t);
-              pixels[i + 1] = Math.round(bgG * (1 - t) + g * t);
-              pixels[i + 2] = Math.round(bgB * (1 - t) + b * t);
+            // Mezcla hacia el color de fondo objetivo cuando el píxel se comporta como tela/sombra suave
+            const shouldClean = colorDist < 78 && lumaDiff < 55;
+            if (shouldClean) {
+              const weight = Math.min(1, Math.max(colorDist / 78, lumaDiff / 55));
+              const blend = Math.pow(weight, 1.85);
+              pixels[i] = Math.round(bgR * (1 - blend) + r * blend);
+              pixels[i + 1] = Math.round(bgG * (1 - blend) + g * blend);
+              pixels[i + 2] = Math.round(bgB * (1 - blend) + b * blend);
             } else {
-              // Realce sutil de contraste y nitidez para que el diseño luzca vivo en escritorio
-              const nr = Math.min(255, Math.max(0, (r - 128) * 1.12 + 128));
-              const ng = Math.min(255, Math.max(0, (g - 128) * 1.12 + 128));
-              const nb = Math.min(255, Math.max(0, (b - 128) * 1.12 + 128));
-              pixels[i] = Math.round(nr);
-              pixels[i + 1] = Math.round(ng);
-              pixels[i + 2] = Math.round(nb);
+              // Realza saturación y contraste del estampado para que se vea limpio y definido
+              const satBoost = 1.18;
+              const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+              let nr = gray + (r - gray) * satBoost;
+              let ng = gray + (g - gray) * satBoost;
+              let nb = gray + (b - gray) * satBoost;
+
+              const contrast = isLightBg ? 1.16 : 1.14;
+              nr = (nr - 128) * contrast + 128;
+              ng = (ng - 128) * contrast + 128;
+              nb = (nb - 128) * contrast + 128;
+
+              pixels[i] = Math.min(255, Math.max(0, Math.round(nr)));
+              pixels[i + 1] = Math.min(255, Math.max(0, Math.round(ng)));
+              pixels[i + 2] = Math.min(255, Math.max(0, Math.round(nb)));
             }
           }
           tCtx.putImageData(srcData, 0, 0);
@@ -963,32 +1051,16 @@
           ctx.fillStyle = `rgb(${bgR}, ${bgG}, ${bgB})`;
           ctx.fillRect(0, 0, outW, outH);
 
-          // Ajusta el diseño completo dentro del lienzo sin recortar los bordes de la ilustración
-          const fitScale = Math.min(outW / img.width, outH / img.height);
+          // Deja un pequeño margen del 6% para que el estampado respire dentro del formato
+          const pad = 0.94;
+          const fitScale = Math.min((outW * pad) / img.width, (outH * pad) / img.height);
           const drawW = img.width * fitScale;
           const drawH = img.height * fitScale;
           const drawX = (outW - drawW) / 2;
           const drawY = (outH - drawH) / 2;
           ctx.drawImage(tempCanvas, drawX, drawY, drawW, drawH);
 
-          setTimeout(() => resolve(canvas.toDataURL('image/png')), 300);
-        };
-        img.src = dataUrl;
-      });
-    }
-
-    function openSaveFallbackModal(dataUrl, filename) {
-      if (!el.saveImageModal || !el.saveModalPreview) return;
-      el.saveModalPreview.src = dataUrl;
-      if (el.saveModalDirectLink) {
-        el.saveModalDirectLink.href = dataUrl;
-        el.saveModalDirectLink.download = filename;
-      }
-      el.saveImageModal.classList.remove('hidden');
-      showToast('Toca o haz clic derecho sobre la imagen para guardarla', 'info');
-    }
-
-    if (el.btnCloseSaveModal && el.saveImageModal) {
+          setTimeout(() => resolve(canvas.toDataURL('image/png')), 250);
       el.btnCloseSaveModal.addEventListener('click', () => {
         el.saveImageModal.classList.add('hidden');
       });
