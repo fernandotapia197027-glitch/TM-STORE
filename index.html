@@ -771,7 +771,7 @@
       }, 120);
 
       (async () => {
-        let extracted = await extractWithGeminiApi(croppedUrl);
+        let extracted = await extractWithFreeAi(croppedUrl, captionText);
         if (!extracted) extracted = await extractLocallyOnCanvas(croppedUrl);
         state.baseUrl = extracted;
         state.finalUrl = extracted;
@@ -830,60 +830,54 @@
       }
     });
 
-    async function extractWithGeminiApi(croppedDataUrl) {
-      const apiKey = "";
-      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey}`;
-
-      const base64Data = croppedDataUrl.split(',')[1];
-      const userDetails = el.promptInput.value.trim();
-      const targetBg = appState.selectedBgColor
-        ? `a completely flat, solid ${appState.selectedBgColor} background`
-        : `a completely flat, solid single-color background matching the fabric color of the garment`;
-
-      const promptText = `Clean up ONLY the fabric background, wrinkles, and garment texture from this cropped t-shirt print while faithfully preserving the exact original illustration style, brushstrokes, colors, shapes, and details of the artwork. Do not distort or alter the design itself; place the faithful graphic print on ${targetBg}. ${userDetails && !userDetails.startsWith('#') ? 'Additional instructions: ' + userDetails : ''}`;
-
-      const payload = {
-        contents: [{
-          role: "user",
-          parts: [
-            { text: promptText },
-            {
-              inlineData: {
-                mimeType: "image/png",
-                data: base64Data
-              }
-            }
-          ]
-        }],
-        generationConfig: {
-          responseModalities: ["IMAGE"],
-          imageConfig: {
-            aspectRatio: appState.aspectRatio
-          }
-        }
-      };
-
-      const delays = [1000, 2000, 4000];
-      for (let attempt = 0; attempt <= delays.length; attempt++) {
-        try {
-          const response = await fetch(apiUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          });
-          if (!response.ok) throw new Error('HTTP ' + response.status);
-          const result = await response.json();
-          const part = result?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
-          if (part?.inlineData?.data) {
-            return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
-          }
-          return null;
-        } catch (e) {
-          if (attempt === delays.length) return null;
-          await new Promise(res => setTimeout(res, delays[attempt]));
-        }
+    function getAspectDimensions(ratioStr, baseSize = 1024) {
+      const [rw, rh] = (ratioStr || '1:1').split(':').map(Number);
+      if (!rw || !rh) return { width: baseSize, height: baseSize };
+      if (rw >= rh) {
+        return { width: baseSize, height: Math.max(256, Math.round(baseSize * (rh / rw))) };
       }
-      return null;
+      return { width: Math.max(256, Math.round(baseSize * (rw / rh))), height: baseSize };
+    }
+
+    function blobToDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function extractWithFreeAi(croppedDataUrl, captionText) {
+      const userDetails = el.promptInput.value.trim();
+      const cleanDetails = userDetails && !userDetails.startsWith('#') ? userDetails : '';
+      const bgHint = appState.selectedBgColor
+        ? `solid flat ${appState.selectedBgColor} background`
+        : 'clean flat single-color background';
+      const authorStyle = appState.autorMode
+        ? 'bold streetwear DTF t-shirt graphic illustration, crisp outlines, high contrast print design'
+        : 'clean graphic t-shirt print design';
+      const subjectHint = cleanDetails || (captionText && captionText !== 'Sin detalles adicionales' ? captionText : 'streetwear graphic illustration from reference');
+
+      const prompt = encodeURIComponent(
+        `${subjectHint}, ${authorStyle}, isolated graphic print without t-shirt mockup or wrinkles, ${bgHint}`
+      );
+      const { width, height } = getAspectDimensions(appState.aspectRatio, 1024);
+      const seed = Math.floor(Math.random() * 900000) + 100000;
+      const url = `https://image.pollinations.ai/prompt/${prompt}?width=${width}&height=${height}&seed=${seed}&nologo=true`;
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 14000);
+        const resp = await fetch(url, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!resp.ok) return null;
+        const blob = await resp.blob();
+        if (!blob || !blob.type.startsWith('image/')) return null;
+        return await blobToDataUrl(blob);
+      } catch (_) {
+        return null;
+      }
     }
 
     function extractLocallyOnCanvas(dataUrl) {
