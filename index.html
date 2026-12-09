@@ -771,8 +771,17 @@
       }, 120);
 
       (async () => {
-        let extracted = await extractWithFreeAi(croppedUrl, captionText);
-        if (!extracted) extracted = await extractLocallyOnCanvas(croppedUrl);
+        let extracted = null;
+        const userDetails = el.promptInput.value.trim();
+        const hasCustomTextPrompt = Boolean(userDetails && !userDetails.startsWith('#'));
+
+        if (hasCustomTextPrompt) {
+          extracted = await extractWithFreeAi(croppedUrl, captionText);
+        }
+        if (!extracted) {
+          extracted = await extractLocallyOnCanvas(croppedUrl);
+        }
+
         state.baseUrl = extracted;
         state.finalUrl = extracted;
         appState.baseGeneratedDataUrl = extracted;
